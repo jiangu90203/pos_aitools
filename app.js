@@ -587,7 +587,7 @@ function orderedPosItems(devices,invoiceItems=[]){
   return out;
 }
 async function convert(){resetLog('開始生成請款單轉換結果...');document.getElementById('status').innerHTML='';const invF=document.getElementById('invoiceFile').files[0];const posF=document.getElementById('posFile').files[0];if(!invF||!posF){reportOperationError('請先上傳兩個檔案');return;}const sText=clean(document.getElementById('invoiceStartRow')?.value);const eText=clean(document.getElementById('invoiceEndRow')?.value);if(eText&&!sText)throw new Error('請同時填寫開始列，或將兩欄留空。');const startRow=sText?positiveRow(sText):0;const endRow=eText?positiveRow(eText):(startRow||0);if(startRow&&endRow<startRow){reportOperationError('結束列不可小於開始列');return;}
-try{const [inv,recordsFromPos]=await Promise.all([readLegacyImport(invF,'legacyInvoice'),readLegacyImport(posF,'legacyIndex')]);const invoiceIndex=buildInvoiceRequestIndex(inv.rows);const pos={records:recordsFromPos};let records;if(startRow){records=pos.records.filter(r=>r.rowNum>=startRow&&r.rowNum<=endRow);log(`依 POS 列數處理：${startRow}～${endRow}`);}else{records=pos.records.filter(r=>normalizeRequestNo(r.requestNo)&&invoiceIndex.has(normalizeRequestNo(r.requestNo)));log('未指定列數：依請款單號精準對應 POS 列');}if(!records.length)throw new Error('沒有符合條件的 POS 資料；請確認列數、工作表及請款單號。');const seenRequests=new Set();for(const rec of records){const key=normalizeRequestNo(rec.requestNo);if(key&&invoiceIndex.has(key)){if(seenRequests.has(key))throw new Error(`POS 區間內請款單號 ${key} 對應多列，請確認總金額分配後分批處理，避免重複請款總金額。`);seenRequests.add(key);}}const output=[];let noInvoice=0,skipped=0;for(const rec of records){const entry=invoiceIndex.get(normalizeRequestNo(rec.requestNo))||null;if(!entry)noInvoice++;const items=orderedPosItems(rec.devices,entry?.items||[]);if(!items.length){skipped++;log(`第 ${rec.rowNum} 列沒有設備，已略過`);continue;}log(`POS 第 ${rec.rowNum} 列設備：${items.map(it=>`${it.item}*${it.qty}`).join('、')}`);const row=entry?.row||{};const invoiceNo=entry?.requestNo||rec.requestNo||'';const voucher=entry?clean(findVal(row,['憑證文件號碼','發票號碼'])):'';const voucherDate=entry?excelDateToText(findVal(row,['憑證日期','發票日期'])):'';const requestDate=entry?clean(findVal(row,['建檔日期','請款日期','繳款日期'])):'';const total=entry?clean(findVal(row,['金額','請款金額','含稅金額'])):'';let first=true;for(const it of items){const sale=salesPriceForItem(it.item);const cost=purchasePriceForItem(it.item)||['',''];const vendor=vendorForItem(it.item);const isHuamao=vendor==='華茂';const isPartner=vendor==='拍檔';const supplier=OrderSettings.vendor(vendor);output.push({'SHOP ID':rec.shopId,'報價單編號':rec.quote,'峰潮下單日期':(isHuamao||isPartner)?'':rec.fcDate,'華茂下單日期':isHuamao?rec.hmDate:'','出貨廠商':isPartner?'':supplier.code,'出貨廠商ID':isPartner?'拍檔':(supplier.sapName||vendor),'商家名稱':rec.merchant,'設備':it.item,'銷售價(含稅)':sale[0],'試算未稅':sale[1],'數量':it.qty,'請款總金額':first?total:'','採購價(含稅)':cost[0],'採購價(未稅)':cost[1],'請款單號':invoiceNo,'發票號碼':voucher,'發票日期':voucherDate,'請款日期':requestDate,'備註':entry?entry.memo:`POS 第 ${rec.rowNum} 列｜無請款單資料`});first=false;}}
+try{const [inv,recordsFromPos]=await Promise.all([readLegacyImport(invF,'legacyInvoice'),readLegacyImport(posF,'legacyIndex')]);const invoiceIndex=buildInvoiceRequestIndex(inv.rows);const pos={records:recordsFromPos};let records;if(startRow){records=pos.records.filter(r=>r.rowNum>=startRow&&r.rowNum<=endRow);log(`依 POS 列數處理：${startRow}～${endRow}`);}else{records=pos.records.filter(r=>normalizeRequestNo(r.requestNo)&&invoiceIndex.has(normalizeRequestNo(r.requestNo)));log('未指定列數：依請款單號精準對應 POS 列');}if(!records.length)throw new Error('沒有符合條件的 POS 資料；請確認列數、工作表及請款單號。');const seenRequests=new Set();for(const rec of records){const key=normalizeRequestNo(rec.requestNo);if(key&&invoiceIndex.has(key)){if(seenRequests.has(key))throw new Error(`POS 區間內請款單號 ${key} 對應多列，請確認總金額分配後分批處理，避免重複請款總金額。`);seenRequests.add(key);}}const output=[];let noInvoice=0,skipped=0;for(const rec of records){const entry=invoiceIndex.get(normalizeRequestNo(rec.requestNo))||null;if(!entry)noInvoice++;const items=orderedPosItems(rec.devices,entry?.items||[]);if(!items.length){skipped++;log(`第 ${rec.rowNum} 列沒有設備，已略過`);continue;}log(`POS 第 ${rec.rowNum} 列設備：${items.map(it=>`${it.item}*${it.qty}`).join('、')}`);const row=entry?.row||{};const invoiceNo=entry?.requestNo||rec.requestNo||'';const voucher=entry?clean(findVal(row,['憑證文件號碼','發票號碼'])):'';const voucherDate=entry?excelDateToText(findVal(row,['憑證日期','發票日期'])):'';const requestDate=entry?clean(findVal(row,['建檔日期','請款日期','繳款日期'])):'';const total=entry?clean(findVal(row,['金額','請款金額','含稅金額'])):'';let first=true;for(const it of items){const sale=salesPriceForItem(it.item);const cost=purchasePriceForItem(it.item)||['',''];const vendor=vendorForItem(it.item);const isHuamao=vendor==='華茂';const isPartner=vendor==='拍檔';const supplier=OrderSettings.vendor(vendor);output.push({'SHOP ID':rec.shopId,'報價單編號':rec.quote,'峰潮下單日期':(isHuamao||isPartner)?'':rec.fcDate,'華茂下單日期':isHuamao?rec.hmDate:'','出貨廠商':supplier.code,'出貨廠商ID':supplier.sapName||vendor,'商家名稱':rec.merchant,'設備':it.item,'銷售價(含稅)':sale[0],'試算未稅':sale[1],'數量':it.qty,'請款總金額':first?total:'','採購價(含稅)':cost[0],'採購價(未稅)':cost[1],'請款單號':invoiceNo,'發票號碼':voucher,'發票日期':voucherDate,'請款日期':requestDate,'備註':entry?entry.memo:`POS 第 ${rec.rowNum} 列｜無請款單資料`});first=false;}}
 if(!output.length)throw new Error('沒有可匯出的設備，請確認設備欄位及數量。');const wb=XLSX.utils.book_new();XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(output,{header:OUT_HEADERS}),'轉換結果');XLSX.utils.book_append_sheet(wb,XLSX.utils.json_to_sheet(makeStats(output)),'數量統計');XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet(logLines.map(x=>[x])),'處理紀錄');XLSX.writeFile(wb,`請款單轉換結果_${formatToday()}.xlsx`);document.getElementById('status').innerHTML=`<div class="ok">轉換完成：掃描 ${records.length} 個 POS 列、輸出 ${output.length} 筆設備資料；其中 ${noInvoice} 列沒有請款單資料，仍已正常匯出。</div>`;}catch(err){console.error(err);reportOperationError(err.message||String(err));document.getElementById('status').innerHTML='<div class="warn">'+escapeHtml(err.message||err)+'</div>';}}
 
 function normalizeInvoiceNo(v){return clean(v).toUpperCase().replace(/[^A-Z0-9]/g,'');}
@@ -856,7 +856,7 @@ function downloadTextFile(name,text,type='text/plain') {
   setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function uiIcon(name) {
-  return `<svg class="ui-icon" aria-hidden="true" focusable="false"><use href="vendor/pulso-icons.svg?v=15.26#${name}"></use></svg>`;
+  return `<svg class="ui-icon" aria-hidden="true" focusable="false"><use href="vendor/pulso-icons.svg?v=15.28#${name}"></use></svg>`;
 }
 const VENDOR_ORDER_CONTACTS = {
   華茂: {to:[['','elita.lin@bestpride.com.tw']], cc:[['','sales@bestpride.com.tw'],['','support@cyberbiz.io']]},
@@ -894,13 +894,21 @@ const OrderSettings = (() => {
   const builtInKeys=new Map(builtInItems.map(name=>[itemLookupKey(name),name]));
   for(const [name,label] of Object.entries(HM_ITEM_LABEL))builtInKeys.set(itemLookupKey(label),name);
   const builtInVendors=Object.keys(VENDOR_ORDER_CONTACTS);
+  const partnerSap={code:'VAA0002657',sapName:'拍檔亞太'};
+  // Legacy SAP identifiers are accepted only as input, never as active supplier defaults.
+  function upgradePartnerSap({code,sapName}) {
+    const oldCode=norm(code)==='vaa0001432', oldName=norm(sapName)==='拍檔科技';
+    if(!oldCode&&!oldName)return {code,sapName};
+    return {code:oldCode||oldName&&!norm(code)?partnerSap.code:code,
+      sapName:oldName||oldCode&&!norm(sapName)?partnerSap.sapName:sapName};
+  }
   const vendorDefaults = name => {
     const addresses=Object.hasOwn(VENDOR_ORDER_CONTACTS,name)?VENDOR_ORDER_CONTACTS[name]:undefined;
     const shipment='【設備收件資訊】\n聯絡人：{{聯絡人}}\n公司名稱：{{公司名稱}}\n電話：{{電話}}\n地址：{{地址}}';
     const greeting=name==='華茂'?'Hi Elita~':'Hi~';
     return {name,to:addresses?.to.map(([,email])=>email).join(',')||'',cc:addresses?.cc.map(([,email])=>email).join(',')||'',
-      code:name==='華茂'?'VAA0000037':name==='拍檔'?'VAA0001432':'',
-      sapName:name==='華茂'?'華茂資訊':name==='拍檔'?'拍檔科技':'',
+      code:name==='華茂'?'VAA0000037':name==='拍檔'?partnerSap.code:'',
+      sapName:name==='華茂'?'華茂資訊':name==='拍檔'?partnerSap.sapName:'',
       subject:'【順立智慧 x {{供應商}}】 {{品項}}-{{公司名稱}}',
       batchSubject:'【順立智慧 x {{供應商}}】設備採購 {{筆數}} 筆',
       body:greeting+'\n\n再麻煩協助出貨：\n{{品項}}\n\n'+shipment+'{{發票機備註}}',
@@ -936,6 +944,7 @@ const OrderSettings = (() => {
       vendorKeys.set(key,name);
       const vendor={name,to:validRecipients(named(entry.to,512,'收件人')),cc:validRecipients(named(entry.cc,512,'副本')),
         code:named(entry.code,50,'出貨廠商代碼'),sapName:named(entry.sapName,100,'出貨廠商 ID')};
+      if(name==='拍檔')Object.assign(vendor,upgradePartnerSap(vendor));
       for(const field of orderTemplateFields){
         const template=entry[field];
         const tokens=field==='batchSubject'?batchOrderTokens:orderTokens;
@@ -990,7 +999,7 @@ const OrderSettings = (() => {
   return {prepare,load:raw=>{current=compile(raw);},snapshot:()=>current.data,
     match:raw=>current.match(raw),item:name=>current.items.get(name),itemDefaults,
     itemNames:()=>[...new Set([...builtInItems,...current.items.keys()])],
-    vendor:name=>current.vendors.get(name)||vendorDefaults(name),vendorDefaults,
+    vendor:name=>current.vendors.get(name)||vendorDefaults(name),vendorDefaults,upgradePartnerSap,
     vendorNames:()=>[...new Set([...builtInVendors,...current.vendors.keys()])],
     isBuiltInItem:name=>builtInItems.includes(name),isBuiltInVendor:name=>builtInVendors.includes(name)};
 })();

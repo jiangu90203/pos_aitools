@@ -1,6 +1,6 @@
 /* Same-release, same-origin URLs for scripts, workers and optional dependencies. */
 const SiteAssets = (() => {
-  const release = '15.26';
+  const release = '15.28';
   const pending = new Map();
 
   function url(path) {

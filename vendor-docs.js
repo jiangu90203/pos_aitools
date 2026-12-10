@@ -505,7 +505,8 @@ const VendorDocs = (() => {
         for(const l of inv.links)if(cases.has(l.caseId))insert(anchors,key,cases.get(l.caseId));
       }
     }
-    for(const row of state.sap?.rows||[]){
+    for(const historicalRow of state.sap?.rows||[]){
+      const row=Cases.sapSupplierRow(historicalRow);
       const vendor=Cases.vendors.find(v=>[issuers[v],v,...aliases[v]].includes(compact(row[21])));
       const key=invoiceKey({vendor,invoiceNo:row[24]});
       if(!vendor||!key||!row[1]||!row[2])continue;
@@ -693,7 +694,7 @@ const VendorDocs = (() => {
       return billed.has(type)&&billed.get(type).qty===quantities[type];
     }).map(device=>device.slot);
     const complete=[...billed].every(([type,data])=>data.qty===quantities[type]);
-    return {slots:covered,complete};
+    return {slots:covered,complete,issues:diff.notes};
   }
   function saveDecision(state,order,decision,archiveKey='') {
     if(decision.type!=='ready'||decision.caseId!==order.id)throw Error('此文件沒有可確認的案件關聯。');

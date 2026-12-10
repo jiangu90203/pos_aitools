@@ -383,9 +383,15 @@ const Cases = (() => {
         const status = billStatus(order, inv, link, entries);
         const slots = linkSlots(order, entries, link, '華茂');
         const split = allocation(inv, link);
+        // A documented connector-label difference alone must not hide a verified amount.
+        // Preserve the unconfirmed status; only release the total for complete, exclusive coverage.
+        const coverage=status==='待核對發票'&&typeof VendorDocs!=='undefined'?
+          VendorDocs.huamaoVoucherCoverage(order,inv,slots):null;
+        const verifiedAmount=coverage?.complete&&coverage.slots.length===slots.length&&coverage.issues?.length>0;
+        const ready=isReady(status);
         rows.push([meta.payDate || payDate, link.pr, inv.no, inv.date, descriptionFor(order, '華茂', slots),
-          isReady(status) ? split.gross : null, link.claimed ?? null, link.paid ?? null, meta.statement || '',
-          isReady(status) ? (meta.notes || '') : status]);
+          ready||verifiedAmount ? split.gross : null, link.claimed ?? null, link.paid ?? null, meta.statement || '',
+          ready ? (meta.notes || '') : verifiedAmount ? [status,...coverage.issues,meta.notes].filter(Boolean).join('；') : status]);
       }
     }
     if (!rows.length && !issues.length) throw Error('勾選的案件沒有華茂設備。');
@@ -412,6 +418,14 @@ const Cases = (() => {
     }
     return messages;
   }
+  function sapSupplierRow(row) {
+    const {code,sapName}=OrderSettings.upgradePartnerSap({code:row[20],sapName:row[21]});
+    if(code===row[20]&&sapName===row[21])return row;
+    const updated=row.slice();
+    updated[20]=code;
+    updated[21]=sapName;
+    return updated;
+  }
   function sapTemplate(wb, source) {
     if (!wb.Sheets[sapName]) throw Error('找不到「' + sapName + '」分頁。');
     const ws = wb.Sheets[sapName];
@@ -428,7 +442,7 @@ const Cases = (() => {
     const last = values.slice(1).filter(r => populated(r[2]));
     if(!last.length)throw Error('VK 工作表有表頭，但沒有報價單編號明細。');
     if(!hasPartnerDate)for(const row of last)row.length=partnerColumn;
-    return {source, rows: last};
+    return {source, rows: last.map(sapSupplierRow)};
   }
   function quotationRows(wb, source) {
     const preferred = wb.SheetNames.find(n => n === '內部系統報價單');
@@ -662,7 +676,7 @@ const Cases = (() => {
     }
   }
   function sapWorkbook(state, orders, vendorScope='') {
-    const rows = [], notes = [], historical = state.sap?.rows || [];
+    const rows = [], notes = [], historical = (state.sap?.rows || []).map(sapSupplierRow);
     const historyIndex = new Map(), caseIndex = new Map();
     for (const row of historical) {
       const k = quoteKey(row[2]);
@@ -951,6 +965,6 @@ const Cases = (() => {
   }
   return {vendors, sapName, sapHeaders, hmHeaders, create, desc, hasVendor, quoteKey, date, amount, posRows, previewPos,
     commitPos, attachInvoice, correctInvoice, invoiceLinks, invoiceData, allocation, linkSlots, billStatus, descriptionFor,
-    isReady, orderMessages, billWorkbook, huamaoWorkbook, sapTemplate, quotationRows, salesCandidates,
+    isReady, orderMessages, billWorkbook, huamaoWorkbook, sapTemplate, sapSupplierRow, quotationRows, salesCandidates,
     sapWorkbook, requestRows, restore, quotationDocument, setSapPrices, sapPriceCount, sapPrice};
 })();
