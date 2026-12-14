@@ -1,4 +1,4 @@
-/* Internal expense-request PDFs are separate from supplier invoices. */
+/* Internal expense requests are separate from supplier invoices. */
 const InternalClaims = (() => {
   const compact = value => clean(value).normalize('NFKC').replace(/\s/g, '');
   const supplierIds = {'27632985': '華茂', '83008274': '拍檔'};
@@ -26,7 +26,13 @@ const InternalClaims = (() => {
     }
     return {items, merchant: fullName(match[3]), vendor:match[1].slice(0,2)};
   }
-  function dateTime(value) {
+  function dateTime(value, date1904=false) {
+    if(typeof value==='number'){
+      const serial=value+(date1904?1462:0);
+      if(!Number.isFinite(serial)||serial<61||serial>=2958466)return null;
+      const date=new Date(Date.UTC(1899,11,30)+Math.floor(serial)*86400000);
+      return {day:date.toISOString().slice(0,10),serial};
+    }
     const match = /^(\d{4}[-/]\d{1,2}[-/]\d{1,2})(?: (\d{2}):(\d{2}):(\d{2}))?$/.exec(clean(value));
     if (!match) return null;
     try {
@@ -116,6 +122,85 @@ const InternalClaims = (() => {
       expense:compact(detail.code)==='1301'?'1301 商品存貨':clean(detail.code),
       description:clean(detail.memo || detail.content)}));
   }
+  const requiredHeaders=['請款單號','建檔日期','費用項目','供應商統一編號','摘要說明',
+    '憑證文件號碼','憑證日期','幣值','金額'];
+  function claimSheets(wb) {
+    const matches=[];
+    for(const name of wb.SheetNames){
+      const sheet=wb.Sheets[name];
+      if(!sheet?.['!ref'])continue;
+      const range=XLSX.utils.decode_range(sheet['!ref']);
+      const limited={s:{...range.s,c:0},e:{...range.e,r:Math.min(range.e.r,range.s.r+14),c:Math.min(127,range.e.c)}};
+      const headers=XLSX.utils.sheet_to_json(sheet,{header:1,range:limited,defval:'',blankrows:true,raw:true});
+      const offset=headers.findIndex(row=>requiredHeaders.every(field=>row.some(cell=>compact(cell)===field)));
+      if(offset>=0)matches.push({name,sheet,range,columns:headers[offset].map(compact),headerRow:range.s.r+offset});
+    }
+    return matches;
+  }
+  function fromWorkbook(wb, source) {
+    const sheets=claimSheets(wb);
+    if(!sheets.length)throw Error('找不到請款單 Excel 表頭。請使用內部系統「請款單匯出」。');
+    const claims=[];
+    const date1904=Boolean(wb.Workbook?.WBProps?.date1904);
+    for(const {name,sheet,range,columns,headerRow} of sheets){
+      const available=columns.filter(Boolean);
+      if(new Set(available).size!==available.length)throw Error('請款單 Excel 有重複表頭，請核對工作表。');
+      const fields=new Map(columns.map((field,index)=>[field,index]));
+      const rows=XLSX.utils.sheet_to_json(sheet,{header:1,raw:true,defval:'',blankrows:true,
+        range:{s:{r:headerRow+1,c:0},e:{...range.e,c:columns.length-1}}});
+      for(const [index,row] of rows.entries()){
+        const get=field=>row[fields.get(field)];
+        if(['請款單號','憑證文件號碼','摘要說明','金額'].every(field=>!clean(get(field))))continue;
+        const sourceRow=headerRow+index+2;
+        const pr=requestNo(get('請款單號'));
+        const no=invoiceNo(get('憑證文件號碼'));
+        const taxId=compact(get('供應商統一編號'));
+        const vendor=supplierIds[taxId]||'';
+        const submitted=dateTime(get('建檔日期'),date1904);
+        const voucher=dateTime(get('憑證日期'),date1904);
+        const gross=money(get('金額'));
+        const net=money(get('金額(未稅)'));
+        const localAmount=get('台幣金額');
+        const expense=clean(get('費用項目'));
+        const content=clean(get('摘要說明'));
+        const currency=compact(get('幣值')).toUpperCase();
+        let issue='';
+        if(!/^[A-Z]{2}\d{8}$/.test(no)||!/^PR\d{11}$/.test(pr)||!submitted||!voucher||!content||!/^\d{3,8}/.test(expense))
+          issue='請款單號、憑證、日期、費用項目或摘要欄位缺漏或格式不符。';
+        else if(!vendor)issue='供應商統編 '+(taxId||'（空白）')+' 不在設備請款比對範圍。';
+        else if(!['TWD','NTD','台幣','臺幣','新台幣','新臺幣'].includes(currency))issue='請款幣別與 SAP 新台幣欄位不符。';
+        else if(gross===null||clean(get('金額(未稅)'))&&(net===null||net>gross)||
+          clean(localAmount)&&money(localAmount)!==gross)issue='請款金額缺漏，或未稅、含稅與台幣金額不一致。';
+        claims.push({pr,no,vendor,taxId,submitted,voucher,gross,code:expense,expense,content,description:content,
+          format:'excel',source,sourceSheet:name,sourceRow,issue});
+      }
+    }
+    if(!claims.length)throw Error('請款單 Excel 沒有明細。');
+    return claims;
+  }
+  const keyOf = claim => JSON.stringify([claim.pr,claim.no]);
+  function signature(claim) {
+    return JSON.stringify([keyOf(claim),claim.format==='excel'?null:claim.number??null,claim.vendor,claim.gross,claim.submitted?.serial??null,claim.voucher?.day??'',
+      compact(claim.expense),compact(claim.content),compact(claim.description),claim.taxId||'',claim.issue||'']);
+  }
+  function combineClaims(current, incoming) {
+    const unique=new Map([...current,...incoming].map(claim=>[signature(claim),claim]));
+    const byKey=new Map();
+    for(const claim of unique.values()){
+      const key=keyOf(claim);
+      if(!byKey.has(key))byKey.set(key,[]);
+      byKey.get(key).push(claim);
+    }
+    return [...byKey.values()].flatMap(group=>{
+      const excel=group.filter(claim=>claim.format==='excel'&&!claim.issue);
+      if(excel.length!==1)return group;
+      const [primary]=excel;
+      return group.filter(claim=>claim.format==='excel'||claim.issue||claim.vendor!==primary.vendor||
+        claim.gross!==primary.gross||claim.submitted.day!==primary.submitted.day||
+        compact(claim.code).match(/^\d+/)?.[0]!==compact(primary.code).match(/^\d+/)?.[0]||
+        compact(claim.content)!==compact(primary.content));
+    });
+  }
   const groupKey = row => JSON.stringify([Cases.quoteKey(row[2]), norm(row[1])]);
   function rowVendor(row) {
     const supplier = Cases.vendors.find(vendor => {
@@ -159,6 +244,9 @@ const InternalClaims = (() => {
     if (targets.some(({row}) => has(row[26]) &&
       (typeof row[26]==='number' ? Math.floor(row[26])!==Math.floor(claim.submitted.serial) :
         dateTime(row[26])?.day!==claim.submitted.day))) return {reason:'SAP 已有不同或無法辨識的請款日期。'};
+    if (claim.voucher&&targets.some(({row})=>has(row[25])&&dateTime(row[25])?.day!==claim.voucher.day)) {
+      return {reason:'SAP 已有不同或無法辨識的憑證日期。'};
+    }
     if (targets.some(({row}) => has(row[27]) && compact(row[27]).match(/^\d+/)?.[0] !== compact(claim.code).match(/^\d+/)?.[0])) {
       return {reason:'SAP 已有不同的費用科目。'};
     }
@@ -167,16 +255,16 @@ const InternalClaims = (() => {
       has(row[17]) && money(row[17])!==0)) return {reason:'同一憑證已有請款金額在其他設備列。'};
     const totals = targets.filter(({row}) => has(row[17]) && money(row[17])!==0);
     if (totals.length > 1 || totals.some(({row}) => money(row[17]) !== claim.gross)) {
-      return {reason:'SAP 請款總金額與 PDF 不符，或金額已出現在多列。'};
+      return {reason:'SAP 請款總金額與請款單不符，或金額已出現在多列。'};
     }
     const costs = charges.map(({row}) => money(row[18]));
     if (costs.every(value => value!==null) && costs.reduce((sum, value, i) => sum+value*qty(charges[i].row),0)!==claim.gross) {
-      return {reason:'SAP 採購金額 × 數量與 PDF 含稅金額不同。'};
+      return {reason:'SAP 採購金額 × 數量與請款單含稅金額不同。'};
     }
     return {targets, totalIndex:(totals[0] || charges[0]).index};
   }
   function plan(sap, claims) {
-    if (!sap) return {results:claims.map(claim=>({claim, reason:'請先匯入 SAP 資料庫。'})), rows:[], matchedRows:[], vendorByRow:new Map()};
+    if (!sap) return {results:claims.map(claim=>({claim, reason:claim.issue||'請先匯入 SAP 資料庫。'})), rows:[], matchedRows:[], vendorByRow:new Map()};
     const groups = new Map();
     const anchors = new Map();
     const indexAnchor = (value, key) => {
@@ -194,11 +282,12 @@ const InternalClaims = (() => {
     });
     const counts = new Map();
     for (const claim of claims) {
-      const k=claim.pr+':'+claim.number;
+      const k=keyOf(claim);
       counts.set(k,(counts.get(k)||0)+1);
     }
     const results = claims.map(claim => {
-      if (counts.get(claim.pr+':'+claim.number)>1) return {claim,reason:'同一請款單項次有不同內容。'};
+      if(claim.issue)return {claim,reason:claim.issue};
+      if(counts.get(keyOf(claim))>1)return {claim,reason:'同一請款單與憑證有不同內容。'};
       const prHits = anchors.get('pr:'+claim.pr) || new Set();
       const noHits = anchors.get('no:'+claim.no) || new Set();
       const keys = new Set([...prHits,...noHits]);
@@ -238,6 +327,7 @@ const InternalClaims = (() => {
         if (index===totalIndex && (!has(copy[17]) || money(copy[17])===0)) copy[17]=claim.gross/100;
         if (!has(copy[22]) || !requestNo(copy[22])) copy[22]=claim.pr;
         if (!has(copy[24])) copy[24]=claim.no;
+        if (!has(copy[25])&&claim.voucher) copy[25]=Math.floor(claim.voucher.serial);
         if (!has(copy[26])) copy[26]=claim.submitted.serial;
         if (!has(copy[27])) copy[27]=claim.expense;
         if (!has(copy[28])) copy[28]=claim.description;
@@ -252,5 +342,5 @@ const InternalClaims = (() => {
     const pages = await readPdfRecords(file, (raw,_name,page,items)=>({raw,page,items}));
     return fromPages(file,pages);
   }
-  return {read, isInternalTitle, fromPages, plan, signature:({source, ...claim})=>JSON.stringify(claim)};
+  return {read, isInternalTitle, fromPages, fromWorkbook, hasWorkbook:wb=>claimSheets(wb).length>0, plan, signature, combineClaims};
 })();

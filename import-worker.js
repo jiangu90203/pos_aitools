@@ -6,7 +6,7 @@ try{
   loader.search=entry.search;
   importScripts(loader.href);
   if(entry.searchParams.get('v')!==SiteAssets.release)throw Error('背景程式版本不一致');
-  for(const path of ['vendor/xlsx.full.min.js','app.js','case-data.js','import-io.js']){
+  for(const path of ['vendor/xlsx.full.min.js','app.js','case-data.js','internal-claims.js','import-io.js']){
     try{importScripts(SiteAssets.url(path));}
     catch{throw SiteAssets.failure(path,'背景解析相依檔');}
   }

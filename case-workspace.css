@@ -726,3 +726,7 @@ button:not(:disabled), summary { cursor:pointer; }
 .case-import-mode { display:grid; gap:.15rem; font-size:.85rem; }
 .case-import-mode select { width:auto; max-width:100%; }
 #caseImportMessage { margin:.35rem 0; }
+
+.case-drop-area { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:.4rem .65rem; min-height:47px; margin:.45rem 0 .6rem; padding:.45rem .65rem; border:1px dashed var(--line); background:var(--surface-soft); color:var(--ink); font-size:.86rem; }
+.case-drop-area span { color:var(--muted); }
+.case-drop-area.is-dragging { border-color:var(--accent); background:var(--accent-soft); }

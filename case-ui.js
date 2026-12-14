@@ -19,7 +19,8 @@ const CaseWorkspace = (() => {
       `已對應 ${matched} 筆請款明細（${sapRows} 個 SAP 列）｜待核對 ${internalClaims.length-matched} 筆`:
       '請在「資料來源與範圍設定」匯入並套用 SAP 資料庫，已讀取的請款單會自動比對。';
     byId('caseInternalClaimRows').innerHTML=internalPlan.results.map(({claim,targets,reason})=>{
-        const label=[claim.pr,claim.vendor,claim.status,claim.no,'NT$ '+money(claim.gross/100)].join(' ｜ ');
+        const label=[claim.pr,claim.vendor,claim.status,claim.no,
+          claim.gross===null?'':'NT$ '+money(claim.gross/100)].filter(Boolean).join(' ｜ ');
         const detail=targets?
           'SAP 第 '+targets.map(entry=>entry.sourceRow).sort((a,b)=>a-b).join('、')+' 列 ｜ '+targets[0].row[2]:
           reason;
@@ -28,13 +29,7 @@ const CaseWorkspace = (() => {
     byId('caseDownloadInternalSap').disabled=!sapRows;
   }
   function addInternalClaims(claims) {
-    const known = new Set(internalClaims.map(InternalClaims.signature));
-    for (const claim of claims) {
-      const key = InternalClaims.signature(claim);
-      if (known.has(key)) continue;
-      known.add(key);
-      internalClaims.push(claim);
-    }
+    internalClaims=InternalClaims.combineClaims(internalClaims,claims);
     refreshInternalClaims();
   }
   let operationProgress;
@@ -194,19 +189,23 @@ const CaseWorkspace = (() => {
     if(result.type==='vendor')queuedFiles.push({file,records:result.data});
     if(DocumentImport.isWorkbook(result.type))queuedWorkbooks.push({file,...result});
   }
-  async function importBatch(files, mode='') {
-    if(!files.length)return;
+  async function importBatch({files,skipped=0,unreadable=0,hasFolders=false}, mode='') {
     clearImportMessage();
-    if(files.some(file=>/\.json$/i.test(file.name))&&(files.length>1||staged||posImport||queuedWorkbooks.length))
+    const note=byId('caseImportMessage');
+    if(!files.length&&!skipped&&!unreadable){
+      status(hasFolders?'所選資料夾沒有檔案。':'沒有讀到拖放的檔案。若是資料夾，可改用「選取資料夾」。',true);
+      return;
+    }
+    if(files.some(({file})=>/\.json$/i.test(file.name))&&(files.length>1||staged||posImport||queuedWorkbooks.length))
       throw Error('請先完成目前的 Excel 匯入，再單獨匯入舊版案件 JSON 備份。');
-    recordActivity('主控台開始匯入 '+files.length+' 份檔案。');
+    if(files.length)recordActivity('主控台開始匯入 '+files.length+' 份檔案。');
     const claims=[];
     let failureCount=0, firstError='';
-    for(const [index,file] of files.entries()){
+    for(const [index,{file,relativePath}] of files.entries()){
       operationProgress?.update('讀取匯入文件',index,files.length);
       await yieldUI();
       try{
-        const result=await DocumentImport.classify(file,mode);
+        const result=await DocumentImport.classifyWithPath(file,mode,relativePath);
         if(result.type==='work'){await loadWork(file);return;}
         if(result.type==='claim')claims.push(...result.data);
         else queueDocument(file,result);
@@ -219,21 +218,27 @@ const CaseWorkspace = (() => {
       addInternalClaims(claims);
       status('已讀取內部請款單，請查看比對結果。',false,{tone:'success'});
     }
+    const messages=[];
     if(failureCount){
-      const note=byId('caseImportMessage');
-      note.textContent=`${failureCount} 份檔案未能匯入。`+
-        (failureCount===1?firstError+' ':'')+'可在「文件匯入」旁指定分類後重新選檔。';
-      note.hidden=false;
+      messages.push(`${failureCount} 份檔案未能匯入。`+
+        (failureCount===1?firstError+' ':'')+'可在「文件匯入」旁指定分類後重新選檔。');
     }
+    if(skipped)messages.push('已略過 '+skipped+' 項非匯入內容。');
+    if(unreadable)messages.push('有 '+unreadable+' 個檔案或資料夾無法讀取，可改用「選取資料夾」重試。');
+    if(!files.length&&hasFolders)messages.unshift('未找到 PDF、XLSX 或 XLS 文件。');
+    note.textContent=messages.join(' ');
+    note.hidden=!messages.length;
     // Apply a SAP preview before using the same batch's POS and vendor PDFs.
     queuedWorkbooks.sort((a,b)=>Number(b.type==='sap')-Number(a.type==='sap'));
     await continueImportQueue();
   }
-  function importSelectedFiles(files) {
+  function importSelectedFiles(files, isFolder=false) {
     if(!files.length)return;
     const mode=byId('caseImportMode').value;
     setImportMode('');
-    action(()=>importBatch(files,mode));
+    const batch=isFolder?DocumentImport.fromFolder(files):
+      {files:files.map(file=>({file,relativePath:''}))};
+    action(()=>importBatch(batch,mode));
   }
   async function continueImportQueue(retryPending=false) {
     renderQueue();
@@ -1117,10 +1122,10 @@ const CaseWorkspace = (() => {
       setImportMode(target.value);
       return;
     }
-    if(target.id==='caseBatchFiles'){
+    if(target.id==='caseBatchFiles'||target.id==='caseBatchFolder'){
       const files=Array.from(target.files||[]);
       target.value='';
-      importSelectedFiles(files);
+      importSelectedFiles(files,target.id==='caseBatchFolder');
       return;
     }
     const files = {casePos: 'pos', caseQuote: 'quote', caseSap: 'sap', caseRequests: 'request'};
@@ -1342,16 +1347,33 @@ const CaseWorkspace = (() => {
     if(event.key==='Escape'&&current&&!busy)closeDetail();
   });
   const drop=byId('caseBatchDrop');
-  drop.addEventListener('dragover',event=>{
-    event.preventDefault();
-    if(!busy)drop.classList.add('is-dragging');
-  });
-  drop.addEventListener('dragleave',()=>drop.classList.remove('is-dragging'));
-  drop.addEventListener('drop',event=>{
-    event.preventDefault();
-    drop.classList.remove('is-dragging');
-    if(!busy)importSelectedFiles(Array.from(event.dataTransfer.files));
-  });
+  function isFileDrag(transfer) {
+    return Boolean(transfer&&(Array.from(transfer.types||[]).includes('Files')||
+      transfer.files?.length||Array.from(transfer.items||[]).some(item=>item.kind==='file')));
+  }
+  for(const zone of [drop,byId('caseImportControls')]){
+    zone.addEventListener('dragover',event=>{
+      if(!isFileDrag(event.dataTransfer))return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect=busy?'none':'copy';
+      if(!busy)drop.classList.add('is-dragging');
+    });
+    zone.addEventListener('dragleave',event=>{
+      if(!event.relatedTarget||!zone.contains(event.relatedTarget))drop.classList.remove('is-dragging');
+    });
+    zone.addEventListener('drop',event=>{
+      if(!isFileDrag(event.dataTransfer))return;
+      event.preventDefault();
+      drop.classList.remove('is-dragging');
+      if(busy)return;
+      const mode=byId('caseImportMode').value;
+      setImportMode('');
+      action(async()=>{
+        operationProgress?.update('讀取拖放的檔案與資料夾');
+        await importBatch(await DocumentImport.fromDrop(event.dataTransfer),mode);
+      });
+    });
+  }
   const sourceMenu=byId('caseSourceMenu');
   document.addEventListener?.('click',event=>{
     if(sourceMenu?.open&&!sourceMenu.contains(event.target))sourceMenu.open=false;
@@ -1363,6 +1385,7 @@ const CaseWorkspace = (() => {
       sourceMenu.querySelector('summary').focus();
     }
   });
+  byId('caseFolderPicker').hidden=!('webkitdirectory' in byId('caseBatchFolder'));
   byId('caseImportMode').innerHTML=option('','自動辨識','')+
     Object.entries(DocumentImport.options).map(([key,label])=>option(key,label,'')).join('');
   setImportMode('');

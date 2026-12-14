@@ -928,9 +928,9 @@ const Cases = (() => {
     if(!plan.matchedRows.length)throw Error('沒有已完成比對的內部請款明細。');
     const book=XLSX.utils.book_new();
     addSapSheet(book,plan.matchedRows);
-    addSheet(book,'請款對照',['來源 PDF','請款單號','明細項次','發票號碼','含稅金額','SAP 原始列','報價單編號','比對結果'],
-      plan.results.map(({claim,targets,reason})=>[claim.source,claim.pr,claim.number,claim.no,claim.gross/100,
-        targets?.map(entry=>entry.sourceRow).sort((a,b)=>a-b).join('、')||'',targets?.[0]?.row[2]||'',reason||'已對應']));
+    addSheet(book,'請款對照',['來源檔案','請款單號','來源列／項次','發票號碼','含稅金額','SAP 原始列','報價單編號','比對結果','來源工作表'],
+      plan.results.map(({claim,targets,reason})=>[claim.source,claim.pr,claim.sourceRow??claim.number,claim.no,claim.gross===null?null:claim.gross/100,
+        targets?.map(entry=>entry.sourceRow).sort((a,b)=>a-b).join('、')||'',targets?.[0]?.row[2]||'',reason||'已對應',claim.sourceSheet||'']));
     return book;
   }
   function requestRows(wb, vendor, source) {

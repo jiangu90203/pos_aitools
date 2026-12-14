@@ -4,6 +4,7 @@ const ImportIO = (() => {
     pos: (wb,name)=>Cases.posRows(wb,name),
     quote: (wb,name)=>Cases.quotationRows(wb,name),
     sap: (wb,name)=>Cases.sapTemplate(wb,name),
+    'claim-excel': (wb,name)=>InternalClaims.fromWorkbook(wb,name),
     request: (wb,name,vendor)=>Cases.requestRows(wb,vendor,name),
     attachment: ()=>true,
     legacyPos: wb=>projectLegacy(wb,'legacyPos'),
@@ -26,13 +27,16 @@ const ImportIO = (() => {
       const types=[];
       if(wb.SheetNames.some(sheet=>norm(sheet).includes(norm('下單設備資料'))))types.push('pos');
       if(wb.SheetNames.includes(Cases.sapName))types.push('sap');
+      // SAP workbooks can include a VK 請款單 reference sheet with the same headers.
+      if((!types.length || wb.SheetNames.some(sheet=>norm(sheet)===norm('請款單匯出'))) &&
+        InternalClaims.hasWorkbook(wb))types.push('claim-excel');
       if(types.length!==1)throw Error(types.length?
-        '檔案同時包含 POS 與 SAP 工作表，請指定要匯入的類別。':
-        '找不到 POS 或 SAP 工作表，請指定類別或核對檔案內容。');
+        '檔案同時包含多種匯入工作表，請指定要匯入的類別。':
+        '找不到 POS、SAP 或請款單工作表，請指定類別或核對檔案內容。');
       const [type]=types;
       const data=excelModes[type](wb,name,vendor);
       if(Array.isArray(data)&&!data.length)throw Error('工作表沒有可匯入的明細。');
-      return {type,data};
+      return {type:type==='claim-excel'?'claim':type,data};
     }
     if(!Object.hasOwn(excelModes,mode))throw Error('未知的匯入類別。');
     const result=excelModes[mode](parseExcelBuffer(buffer,name),name,vendor);
