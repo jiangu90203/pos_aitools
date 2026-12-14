@@ -439,10 +439,15 @@ const Cases = (() => {
       throw Error('SAP 樣板欄位與指定格式不同。');
     }
     const hasPartnerDate = norm(values[0][partnerColumn]) === norm(sapHeaders[partnerColumn]);
-    const last = values.slice(1).filter(r => populated(r[2]));
+    const rowNumbers = [];
+    const last = values.slice(1).filter((r,index) => {
+      if (!populated(r[2])) return false;
+      rowNumbers.push(index+2);
+      return true;
+    });
     if(!last.length)throw Error('VK 工作表有表頭，但沒有報價單編號明細。');
     if(!hasPartnerDate)for(const row of last)row.length=partnerColumn;
-    return {source, rows: last.map(sapSupplierRow)};
+    return {source, rows: last.map(sapSupplierRow), rowNumbers};
   }
   function quotationRows(wb, source) {
     const preferred = wb.SheetNames.find(n => n === '內部系統報價單');
@@ -675,8 +680,9 @@ const Cases = (() => {
       }
     }
   }
-  function sapWorkbook(state, orders, vendorScope='') {
-    const rows = [], notes = [], historical = (state.sap?.rows || []).map(sapSupplierRow);
+  function sapWorkbook(state, orders, vendorScope='', claimPlan) {
+    const rows = [], notes = [], historical = (claimPlan?.rows.length ? claimPlan.rows : state.sap?.rows || []).map(sapSupplierRow);
+    const claimVendors=new Map();
     const historyIndex = new Map(), caseIndex = new Map();
     for (const row of historical) {
       const k = quoteKey(row[2]);
@@ -704,7 +710,12 @@ const Cases = (() => {
       if (p.issues.length || order.review || peers.length > 1 && old.length) {
         report(peers.length > 1 && old.length ? '同報價單有多筆可能的 POS 案件，ERP 歷史保留原列，新資料待確認分批歸屬' :
           '設備待核對，ERP 歷史保留原列：' + p.issues.join('；'));
-        for (const r of old) if (!blockedHistory.has(r)) { rows.push(fillSapOrderDates(r.slice())); blockedHistory.add(r); }
+        for (const r of old) if (!blockedHistory.has(r)) {
+          const row=fillSapOrderDates(r.slice());
+          if(claimPlan?.vendorByRow.has(r))claimVendors.set(row,claimPlan.vendorByRow.get(r));
+          rows.push(row);
+          blockedHistory.add(r);
+        }
         continue;
       }
       const posPr=requestNo(p.request);
@@ -763,13 +774,20 @@ const Cases = (() => {
           if (!populated(row[i]) && populated(value)) row[i] = value;
         };
         fill(1, p.shopId); fill(2, p.quote); fill(7, p.merchant); fill(13, d.item); fill(15, d.qty);
+        const importedVendor=claimPlan?.vendorByRow.get(oldRow);
+        if(importedVendor)claimVendors.set(row,importedVendor);
         const oldPr=requestNo(row[22]);
         if(posPr){
-          if(oldPr&&normalizeRequestNo(oldPr)!==normalizeRequestNo(posPr)){
-            report('VK 原請款單號與設備請款單號不同，已採用 POS 單號，原請款日期待核對');
-            row[26]=null;
+          const mismatch=oldPr&&normalizeRequestNo(oldPr)!==normalizeRequestNo(posPr);
+          if(mismatch&&importedVendor){
+            report('POS 設備請款單號與已比對的內部請款單不同，SAP 保留內部請款單號及日期');
+          }else{
+            if(mismatch){
+              report('VK 原請款單號與設備請款單號不同，已採用 POS 單號，原請款日期待核對');
+              row[26]=null;
+            }
+            row[22]=posPr;
           }
-          row[22]=posPr;
         }
         fillSapOrderDates(row,p);
         const partnerPrice=vendor==='拍檔'?sapPrice(d.item):null;
@@ -839,6 +857,7 @@ const Cases = (() => {
       }
       for (const r of old) if (!used.has(r)) {
         const row=fillSapOrderDates(r.slice());
+        if(claimPlan?.vendorByRow.has(r))claimVendors.set(row,claimPlan.vendorByRow.get(r));
         const item=standardItem(row[13]);
         if (!(item===paperItem&&knownPaperBreakdown)) report('VK 原表有未對應的設備列，已保留 ERP 歷史');
         if (item!==paperItem&&item!=='運費'&&item) fillEquipmentPrices(row,item,report);
@@ -888,20 +907,30 @@ const Cases = (() => {
     if (!rows.length && !notes.length) throw Error('勾選的案件沒有可輸出的設備資料。');
     const book = XLSX.utils.book_new();
     const eligible=vendorScope?rows.filter(row=>{
-      const itemVendor=vendorForItem(row[13]);
+      const itemVendor=claimVendors.get(row)||vendorForItem(row[13]);
       if(itemVendor)return itemVendor===vendorScope;
       const supplier=OrderSettings.vendor(vendorScope);
       return Boolean(supplier.code&&norm(row[20])===norm(supplier.code)||supplier.sapName&&norm(row[21])===norm(supplier.sapName));
     }):rows;
     const output=eligible.flatMap(row=>freightAfter.has(row)?[row,freightAfter.get(row)]:[row]);
     if(vendorScope&&eligible.length!==rows.length)notes.push(['','','','此表限 '+vendorScope+'。其他供應商或無供應商的設備未列入，完整資料請使用「全部」匯出。']);
-    formatSapDates(addSheet(book, sapName, sapHeaders, output), output.length);
-    if(output.length){
-      book.Workbook={Names:[{Name:'SAP_Copy_Range',Ref:"'"+sapName+"'!$A$2:$AC$"+(output.length+1)}]};
-    }
+    addSapSheet(book,output);
     const unique = [...new Map(notes.map(n => [JSON.stringify(n), n])).values()];
     if (unique.length) addSheet(book, '待確認', ['來源列', '報價單編號', '公司名稱', '待確認事項'], unique);
     appendVendorSheets(book,state,orders,vendorScope);
+    return book;
+  }
+  function addSapSheet(book,rows) {
+    formatSapDates(addSheet(book,sapName,sapHeaders,rows),rows.length);
+    if(rows.length)book.Workbook={Names:[{Name:'SAP_Copy_Range',Ref:"'"+sapName+"'!$A$2:$AC$"+(rows.length+1)}]};
+  }
+  function internalClaimWorkbook(plan) {
+    if(!plan.matchedRows.length)throw Error('沒有已完成比對的內部請款明細。');
+    const book=XLSX.utils.book_new();
+    addSapSheet(book,plan.matchedRows);
+    addSheet(book,'請款對照',['來源 PDF','請款單號','明細項次','發票號碼','含稅金額','SAP 原始列','報價單編號','比對結果'],
+      plan.results.map(({claim,targets,reason})=>[claim.source,claim.pr,claim.number,claim.no,claim.gross/100,
+        targets?.map(entry=>entry.sourceRow).sort((a,b)=>a-b).join('、')||'',targets?.[0]?.row[2]||'',reason||'已對應']));
     return book;
   }
   function requestRows(wb, vendor, source) {
@@ -966,5 +995,5 @@ const Cases = (() => {
   return {vendors, sapName, sapHeaders, hmHeaders, create, desc, hasVendor, quoteKey, date, amount, posRows, previewPos,
     commitPos, attachInvoice, correctInvoice, invoiceLinks, invoiceData, allocation, linkSlots, billStatus, descriptionFor,
     isReady, orderMessages, billWorkbook, huamaoWorkbook, sapTemplate, sapSupplierRow, quotationRows, salesCandidates,
-    sapWorkbook, requestRows, restore, quotationDocument, setSapPrices, sapPriceCount, sapPrice};
+    sapWorkbook, internalClaimWorkbook, requestRows, restore, quotationDocument, setSapPrices, sapPriceCount, sapPrice};
 })();

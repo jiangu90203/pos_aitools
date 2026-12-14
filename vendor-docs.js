@@ -742,5 +742,5 @@ const VendorDocs = (() => {
     return key;
   }
   const original = key => originals.get(key);
-  return {kinds,read,readRecords,association,save,documents,pageLabel,invoiceFields,planBatch,saveDecision,refreshInvoice,huamaoVoucherCoverage,archive,original};
+  return {kinds,read,readRecords,textRows:group,association,save,documents,pageLabel,invoiceFields,planBatch,saveDecision,refreshInvoice,huamaoVoucherCoverage,archive,original};
 })();

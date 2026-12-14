@@ -7,6 +7,51 @@ const CaseWorkspace = (() => {
   const money = n => n == null ? '—' : Number(n).toLocaleString('zh-TW', {maximumFractionDigits: 2});
   const selected = new Set();
   let state = Cases.create();
+  let internalClaims=[], internalFailures=[], internalPlan;
+  function refreshInternalClaims() {
+    internalPlan=InternalClaims.plan(state.sap,internalClaims);
+    const section=byId('caseInternalClaimResults');
+    section.hidden=!internalClaims.length&&!internalFailures.length;
+    if(section.hidden)return;
+    const matched=internalPlan.results.filter(result=>result.targets).length;
+    const sapRows=internalPlan.matchedRows.length;
+    byId('caseInternalClaimSummary').textContent=state.sap?
+      `已對應 ${matched} 筆請款明細（${sapRows} 個 SAP 列）｜待核對 ${internalClaims.length-matched} 筆｜讀取失敗 ${internalFailures.length} 份`:
+      '請在「資料來源與範圍設定」匯入並套用 SAP 資料庫，已讀取的請款單會自動比對。';
+    byId('caseInternalClaimRows').innerHTML=[
+      ...internalPlan.results.map(({claim,targets,reason})=>{
+        const label=[claim.pr,claim.vendor,claim.status,claim.no,'NT$ '+money(claim.gross/100)].join(' ｜ ');
+        const detail=targets?
+          'SAP 第 '+targets.map(entry=>entry.sourceRow).sort((a,b)=>a-b).join('、')+' 列 ｜ '+targets[0].row[2]:
+          reason;
+        return `<div><strong>${e(label)}</strong><div class="case-meta">${e(detail)}</div></div>`;
+      }),
+      ...internalFailures.map(({name,reason})=>`<div><strong>${e(name)}</strong><div class="case-meta">${e(reason)}</div></div>`)
+    ].join('');
+    byId('caseDownloadInternalSap').disabled=!sapRows;
+  }
+  async function importInternalClaims(files) {
+    if(!files.length)return;
+    if(files.length>50)throw Error('每批最多選擇 50 份請款單 PDF。');
+    internalFailures=[];
+    const known=new Set(internalClaims.map(InternalClaims.signature));
+    for(const [index,file] of files.entries()){
+      operationProgress?.update('讀取內部請款單',index,files.length);
+      await yieldUI();
+      try{
+        for(const claim of await InternalClaims.read(file)){
+          const key=InternalClaims.signature(claim);
+          if(known.has(key))continue;
+          known.add(key);
+          internalClaims.push(claim);
+        }
+      }catch(err){
+        internalFailures.push({name:file.name,reason:err.message||'無法讀取請款單。'});
+      }
+    }
+    refreshInternalClaims();
+    status('已讀取 '+files.length+' 份請款單 PDF，請查看比對結果。',false,{tone:internalFailures.length?'warning':'success'});
+  }
   let operationProgress;
   let current = '', staged = null, filterPage = 0, busy = false, stageToken = 0;
   let posImport = null, vendorPreview = null;
@@ -832,6 +877,7 @@ const CaseWorkspace = (() => {
     }
     Cases.restore(next);
     state = next;
+    if(type==='sap')refreshInternalClaims();
     showOrders=false;
     staged = null;
     render();
@@ -839,6 +885,7 @@ const CaseWorkspace = (() => {
   }
   function restoreWorkspace(work) {
     state = work.data;
+    refreshInternalClaims();
     batchItems=[];pendingDocuments=[];batchView='';batchPage=0;showOrders=false;
     renderBatch();
     const ids = new Set(state.cases.map(c => c.id));
@@ -988,7 +1035,7 @@ const CaseWorkspace = (() => {
     partner:{id:'caseExportPartner',vendor:'拍檔',run:orders=>write(Cases.billWorkbook(state,orders),'拍檔請款彙整')},
     'partner-ready':{id:'caseExportPartnerReady',vendor:'拍檔',run:orders=>write(Cases.billWorkbook(state,orders,true),'拍檔請款_可填請款')},
     hm:{id:'caseExportHuamao',vendor:'華茂',run:orders=>write(Cases.huamaoWorkbook(state,orders,Cases.date(byId('casePayDate').value)),'華茂款項匯入資訊')},
-    sap:{id:'caseExportSap',run:(orders,vendor)=>write(Cases.sapWorkbook(state,orders,vendor),'SAP_Key-in準備表'+(vendor?'_'+vendor:''))}
+    sap:{id:'caseExportSap',run:(orders,vendor)=>write(Cases.sapWorkbook(state,orders,vendor,internalPlan),'SAP_Key-in準備表'+(vendor?'_'+vendor:''))}
   };
   function closeDetail() {
     current='';vendorPreview=null;
@@ -1035,6 +1082,12 @@ const CaseWorkspace = (() => {
   root.addEventListener('change', event => {
     const target = event.target;
     if (busy) return;
+    if(target.id==='caseInternalClaims'){
+      const files=Array.from(target.files||[]);
+      target.value='';
+      action(()=>importInternalClaims(files));
+      return;
+    }
     if(target.id==='caseBatchFiles'){
       const batch=Array.from(target.files||[]);
       target.value='';
@@ -1169,6 +1222,13 @@ const CaseWorkspace = (() => {
       'apply-pos-range':applyPosRange,
       'clear-queued-files':()=>{queuedFiles=[];renderQueue();},
       'download-vendor-batch':downloadVendorBatch,
+      'download-internal-claims':()=>write(Cases.internalClaimWorkbook(internalPlan),'SAP_Key-in準備表_內部請款'),
+      'clear-internal-claims':()=>{
+        internalClaims=[];
+        internalFailures=[];
+        refreshInternalClaims();
+        status('已清除本次內部請款單。');
+      },
       'clear-pos-file':()=>{clearPosFile();staged=null;renderPreview();status('已取消選檔。');},
       commit, cancel: () => { staged = null; renderPreview(); },
       prev: () => { filterPage--; renderList(); }, next: () => { filterPage++; renderList(); },
