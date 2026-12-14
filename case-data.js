@@ -680,7 +680,7 @@ const Cases = (() => {
       }
     }
   }
-  function sapWorkbook(state, orders, vendorScope='', claimPlan) {
+  function sapDraft(state, orders, claimPlan) {
     const rows = [], notes = [], historical = (claimPlan?.rows.length ? claimPlan.rows : state.sap?.rows || []).map(sapSupplierRow);
     const claimVendors=new Map();
     const historyIndex = new Map(), caseIndex = new Map();
@@ -904,15 +904,50 @@ const Cases = (() => {
       Object.assign(freight,{1:pos.shopId||null,2:pos.quote,4:'運費',7:pos.merchant||null,13:'運費',14:150,15:1,16:143,22:requestNo(pos.request)||null});
       freightAfter.set(lines.at(-1),fillSapOrderDates(freight,pos));
     }
+    return {rows, notes, freightAfter, claimVendors};
+  }
+  function planDraftClaims(state, draft, orders, historicalPlan) {
+    const invoiceKey=claim=>JSON.stringify([claim.vendor,claim.no]);
+    const matched=new Set(historicalPlan.results.filter(result=>result.targets).map(result=>invoiceKey(result.claim)));
+    const pending=historicalPlan.results.filter(result=>!result.targets&&!matched.has(invoiceKey(result.claim))).map(result=>result.claim);
+    if(!pending.length)return null;
+    const ids=new Set(orders.map(order=>order.id));
+    const others=state.cases.filter(order=>!ids.has(order.id));
+    const rows=[...draft.rows,...sapDraft(state,others,historicalPlan).rows];
+    if(!rows.length)return null;
+    // Keep historical anchors outside the current POS range in the candidate set.
+    const groupKey=row=>JSON.stringify([quoteKey(row[2]),norm(row[1])]);
+    const generatedGroups=new Set(rows.map(groupKey));
+    const rowNumbers=rows.map(()=>null);
+    for(const [i,row] of historicalPlan.rows.entries()){
+      if(generatedGroups.has(groupKey(row)))continue;
+      rows.push(row); rowNumbers.push(state.sap.rowNumbers?.[i]??i+2);
+    }
+    const result=InternalClaims.plan({rows,rowNumbers,generated:true},pending);
+    return result;
+  }
+  function planInternalClaims(state, claims) {
+    const historical=InternalClaims.plan(state.sap,claims);
+    const generated=claims.length&&state.cases.length?
+      planDraftClaims(state,sapDraft(state,state.cases,historical),state.cases,historical):null;
+    if(!generated)return {...historical,historical};
+    const byClaim=new Map(generated.results.map(result=>[result.claim,result]));
+    return {...historical,historical,results:historical.results.map(result=>byClaim.get(result.claim)||result),
+      matchedRows:[...historical.matchedRows,...generated.matchedRows]};
+  }
+  function sapWorkbook(state, orders, vendorScope='', claimPlan, claims=[]) {
+    const {rows,notes,freightAfter,claimVendors}=sapDraft(state,orders,claimPlan);
     if (!rows.length && !notes.length) throw Error('勾選的案件沒有可輸出的設備資料。');
+    const plan=claims.length?planDraftClaims(state,{rows},orders,claimPlan||InternalClaims.plan(state.sap,claims)):null;
     const book = XLSX.utils.book_new();
-    const eligible=vendorScope?rows.filter(row=>{
-      const itemVendor=claimVendors.get(row)||vendorForItem(row[13]);
+    const eligible=rows.map((base,index)=>({base,row:plan?.rows[index]||base})).filter(({row,base})=>{
+      if(!vendorScope)return true;
+      const itemVendor=plan?.vendorByRow.get(row)||claimVendors.get(base)||vendorForItem(row[13]);
       if(itemVendor)return itemVendor===vendorScope;
       const supplier=OrderSettings.vendor(vendorScope);
       return Boolean(supplier.code&&norm(row[20])===norm(supplier.code)||supplier.sapName&&norm(row[21])===norm(supplier.sapName));
-    }):rows;
-    const output=eligible.flatMap(row=>freightAfter.has(row)?[row,freightAfter.get(row)]:[row]);
+    });
+    const output=eligible.flatMap(({base,row})=>freightAfter.has(base)?[row,freightAfter.get(base)]:[row]);
     if(vendorScope&&eligible.length!==rows.length)notes.push(['','','','此表限 '+vendorScope+'。其他供應商或無供應商的設備未列入，完整資料請使用「全部」匯出。']);
     addSapSheet(book,output);
     const unique = [...new Map(notes.map(n => [JSON.stringify(n), n])).values()];
@@ -921,7 +956,9 @@ const Cases = (() => {
     return book;
   }
   function addSapSheet(book,rows) {
-    formatSapDates(addSheet(book,sapName,sapHeaders,rows),rows.length);
+    const headers=sapHeaders.slice();
+    headers[27]='費用項目';
+    formatSapDates(addSheet(book,sapName,headers,rows),rows.length);
     if(rows.length)book.Workbook={Names:[{Name:'SAP_Copy_Range',Ref:"'"+sapName+"'!$A$2:$AC$"+(rows.length+1)}]};
   }
   function internalClaimWorkbook(plan) {
@@ -930,7 +967,7 @@ const Cases = (() => {
     addSapSheet(book,plan.matchedRows);
     addSheet(book,'請款對照',['來源檔案','請款單號','來源列／項次','發票號碼','含稅金額','SAP 原始列','報價單編號','比對結果','來源工作表'],
       plan.results.map(({claim,targets,reason})=>[claim.source,claim.pr,claim.sourceRow??claim.number,claim.no,claim.gross===null?null:claim.gross/100,
-        targets?.map(entry=>entry.sourceRow).sort((a,b)=>a-b).join('、')||'',targets?.[0]?.row[2]||'',reason||'已對應',claim.sourceSheet||'']));
+        targets?.map(entry=>entry.sourceRow).filter(Number.isInteger).sort((a,b)=>a-b).join('、')||'',targets?.[0]?.row[2]||'',reason||'已對應',claim.sourceSheet||'']));
     return book;
   }
   function requestRows(wb, vendor, source) {
@@ -995,5 +1032,5 @@ const Cases = (() => {
   return {vendors, sapName, sapHeaders, hmHeaders, create, desc, hasVendor, quoteKey, date, amount, posRows, previewPos,
     commitPos, attachInvoice, correctInvoice, invoiceLinks, invoiceData, allocation, linkSlots, billStatus, descriptionFor,
     isReady, orderMessages, billWorkbook, huamaoWorkbook, sapTemplate, sapSupplierRow, quotationRows, salesCandidates,
-    sapWorkbook, internalClaimWorkbook, requestRows, restore, quotationDocument, setSapPrices, sapPriceCount, sapPrice};
+    sapWorkbook, planInternalClaims, internalClaimWorkbook, requestRows, restore, quotationDocument, setSapPrices, sapPriceCount, sapPrice};
 })();

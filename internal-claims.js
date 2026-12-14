@@ -5,7 +5,10 @@ const InternalClaims = (() => {
   const paper = '發票紙捲';
   const printers = new Set(['EPSON發票機', 'WIFI發票機(M303)', 'P8802']);
   const invoiceNo = value => compact(value).replace(/[-‐‑–—]/g, '').toUpperCase();
-  const requestNo = value => normalizeRequestNo(value);
+  const requestNo = value => {
+    const no=normalizeRequestNo(value);
+    return /^(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}(?:\s*\d{2}:\d{2}(?::\d{2})?)?|\d{5}(?:\.\d+)?)$/.test(no)?'':no;
+  };
   const fullName = value => norm(value).replace(/台/g, '臺');
   function money(value) {
     const raw = compact(value).replace(/^(?:NT\$|TWD|\$)/i, '');
@@ -275,7 +278,7 @@ const InternalClaims = (() => {
     sap.rows.forEach((row,index) => {
       const key = groupKey(row);
       if (!groups.has(key)) groups.set(key,[]);
-      groups.get(key).push({row,index,sourceRow:sap.rowNumbers?.[index] ?? index+2});
+      groups.get(key).push({row,index,sourceRow:sap.rowNumbers?sap.rowNumbers[index]:index+2});
       const pr=requestNo(row[22]), no=invoiceNo(row[24]);
       indexAnchor(pr && 'pr:'+pr,key);
       indexAnchor(no && 'no:'+no,key);
@@ -331,6 +334,8 @@ const InternalClaims = (() => {
         if (!has(copy[26])) copy[26]=claim.submitted.serial;
         if (!has(copy[27])) copy[27]=claim.expense;
         if (!has(copy[28])) copy[28]=claim.description;
+        else if(sap.generated&&claim.format==='excel'&&!clean(copy[28]).split('\n').includes(claim.description))
+          copy[28]=claim.description+'\n'+copy[28];
         rows[index]=copy;
         matched.add(index);
         vendorByRow.set(copy,claim.vendor);
