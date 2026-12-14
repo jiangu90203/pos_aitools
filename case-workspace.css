@@ -186,8 +186,19 @@ button:not(:disabled), summary { cursor:pointer; }
 .erp-batch-list { list-style:none; margin:.4rem 0 0; padding:0; }
 .erp-batch-list li { padding:.38rem .15rem; border-top:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.35rem .65rem; }
 .erp-batch-list li > div:first-child { display:flex; flex-wrap:wrap; gap:.12rem .6rem; overflow-wrap:anywhere; min-width:0; }
-.erp-drawer { position:fixed; inset:var(--topbar-height) 0 0 auto; width:min(640px,100%); z-index:10; margin:0; padding:14px; overflow:auto; overscroll-behavior:contain; box-shadow:-12px 0 32px var(--shadow); }
-.erp-drawer > .case-detail-top:first-child { position:sticky; top:-14px; z-index:3; background:var(--surface); border-bottom:1px solid var(--line); padding:.45rem 0; }
+.erp-drawer { position:fixed; inset:var(--topbar-height) 0 0 auto; width:min(640px,100%); z-index:10; margin:0; padding:0; display:flex; flex-direction:column; overflow:hidden; box-shadow:-12px 0 32px var(--shadow); overflow-wrap:anywhere; }
+.erp-drawer > .case-detail-top { flex:none; flex-wrap:nowrap; background:var(--surface); border-bottom:1px solid var(--line); padding:.55rem 14px; }
+.erp-drawer > .case-detail-top > div { min-width:0; }
+.erp-drawer > .case-detail-top > button { flex:none; }
+.erp-drawer-body { flex:1; min-height:0; min-width:0; padding:0 14px 14px; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; container-type:inline-size; }
+.erp-drawer :is(.case-fields > *,fieldset,input,select,textarea) { min-width:0; }
+.erp-drawer :is(input,select,textarea) { max-width:100%; }
+.erp-drawer .sale-prices { grid-template-columns:repeat(3,minmax(0,1fr)); }
+@container (max-width:400px) {
+  .erp-drawer .sale-prices { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .erp-drawer .sale-prices > span { grid-column:1/-1; }
+  .erp-drawer :is(.case-doc-grid,.case-fields:not(.sale-prices)) { grid-template-columns:minmax(0,1fr); }
+}
 .erp-drawer .case-table { min-width:560px; }
 .erp-drawer .case-doc-card { padding:.45rem; }
 .case-doc-saved { padding-top:.34rem; margin-top:.35rem; }
@@ -219,7 +230,7 @@ button:not(:disabled), summary { cursor:pointer; }
 .warn,.danger { color:var(--danger); }
 .footer { color:var(--muted); margin:.55rem 0; text-align:end; font-size:.75rem; }
 @media(min-width:1280px) {
-  .main:has(.erp-drawer:not([hidden])) { padding-right:calc(min(42vw,640px) + 16px); }
+  .main:has(#caseWorkspace:not([hidden]) .erp-drawer:not([hidden])) { padding-right:calc(min(42vw,640px) + 16px); }
   .erp-drawer { width:min(42vw,640px); }
 }
 @media(max-width:1024px) {
@@ -232,8 +243,7 @@ button:not(:disabled), summary { cursor:pointer; }
   .erp-toolbar .case-filter label:first-child { grid-column:1/-1; }
   .workflowGrid,.vendorOutputs { grid-template-columns:minmax(0,1fr); }
   .dashGrid { grid-template-columns:repeat(auto-fit,minmax(110px,1fr)); }
-  .erp-drawer { width:100%; padding:10px; }
-  .erp-drawer > .case-detail-top:first-child { top:-10px; }
+  .erp-drawer { width:100%; }
 }
 @media(pointer:coarse) {
   .case-btn,.case-upload,.btn,.miniBtn { min-height:40px; }
@@ -526,7 +536,7 @@ button:not(:disabled), summary { cursor:pointer; }
 .erp-toast-close:hover,.erp-toast-close:focus-visible { background:var(--toast-bg); color:var(--toast-accent); }
 
 @media(min-width:1280px) {
-  body:has(.erp-drawer:not([hidden])) .erp-notifications { inset-inline-end:calc(min(42vw,640px) + 14px); }
+  body:has(#caseWorkspace:not([hidden]) .erp-drawer:not([hidden])) .erp-notifications { inset-inline-end:calc(min(42vw,640px) + 14px); }
 }
 @media(max-width:1050px) {
   .main { padding:12px; }
@@ -709,12 +719,14 @@ button:not(:disabled), summary { cursor:pointer; }
     transition:background-color 220ms cubic-bezier(.2,.65,.3,1),border-color 220ms ease,color 170ms ease;
   }
   .nav a::before { transition:opacity 180ms ease,transform 220ms cubic-bezier(.2,.65,.3,1); }
-  :is(#caseWorkspace,#reconciliationView,#customSettings,#systemInfo):not([hidden]),
+  #caseWorkspace:not([hidden]) { animation:erp-workspace-in 200ms ease-out; }
+  :is(#reconciliationView,#customSettings,#systemInfo):not([hidden]),
   #orderSettingsContent > :is(.erp-settings-form,.settings-table-viewport) {
     animation:erp-view-in 200ms cubic-bezier(.2,.65,.3,1) both;
   }
   :where(input[type=file])::file-selector-button { transition:background-color 180ms ease,color 180ms ease,border-color 180ms ease; }
   @keyframes erp-view-in { from { opacity:.35; transform:translateY(3px); } }
+  @keyframes erp-workspace-in { from { opacity:.35; } }
 }
 
 .info-guide h2 { margin:0 0 12px; }

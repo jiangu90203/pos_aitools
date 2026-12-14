@@ -936,9 +936,10 @@ const Cases = (() => {
       matchedRows:[...historical.matchedRows,...generated.matchedRows]};
   }
   function sapWorkbook(state, orders, vendorScope='', claimPlan, claims=[]) {
+    if(!claimPlan&&claims.length)claimPlan=InternalClaims.plan(state.sap,claims);
     const {rows,notes,freightAfter,claimVendors}=sapDraft(state,orders,claimPlan);
     if (!rows.length && !notes.length) throw Error('勾選的案件沒有可輸出的設備資料。');
-    const plan=claims.length?planDraftClaims(state,{rows},orders,claimPlan||InternalClaims.plan(state.sap,claims)):null;
+    const plan=claims.length?planDraftClaims(state,{rows},orders,claimPlan):null;
     const book = XLSX.utils.book_new();
     const eligible=rows.map((base,index)=>({base,row:plan?.rows[index]||base})).filter(({row,base})=>{
       if(!vendorScope)return true;
