@@ -721,3 +721,8 @@ button:not(:disabled), summary { cursor:pointer; }
 .info-diagram { display:block; width:min(100%,480px); height:auto; }
 .info-points { margin:12px 0; padding-inline-start:1.45rem; }
 .info-points li + li { margin-block-start:5px; }
+
+.case-import-controls { display:flex; flex-wrap:wrap; gap:.5rem; align-items:end; min-width:0; }
+.case-import-mode { display:grid; gap:.15rem; font-size:.85rem; }
+.case-import-mode select { width:auto; max-width:100%; }
+#caseImportMessage { margin:.35rem 0; }

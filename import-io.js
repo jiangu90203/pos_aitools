@@ -21,6 +21,19 @@ const ImportIO = (() => {
       Cases.restore(work.data);
       return work;
     }
+    if(mode==='classify'){
+      const wb=parseExcelBuffer(buffer,name);
+      const types=[];
+      if(wb.SheetNames.some(sheet=>norm(sheet).includes(norm('下單設備資料'))))types.push('pos');
+      if(wb.SheetNames.includes(Cases.sapName))types.push('sap');
+      if(types.length!==1)throw Error(types.length?
+        '檔案同時包含 POS 與 SAP 工作表，請指定要匯入的類別。':
+        '找不到 POS 或 SAP 工作表，請指定類別或核對檔案內容。');
+      const [type]=types;
+      const data=excelModes[type](wb,name,vendor);
+      if(Array.isArray(data)&&!data.length)throw Error('工作表沒有可匯入的明細。');
+      return {type,data};
+    }
     if(!Object.hasOwn(excelModes,mode))throw Error('未知的匯入類別。');
     const result=excelModes[mode](parseExcelBuffer(buffer,name),name,vendor);
     if(Array.isArray(result)&&!result.length)throw Error('「'+name+'」有表頭，但沒有可匯入的明細。');
@@ -76,11 +89,12 @@ const ImportIO = (() => {
   async function excel(file,mode,vendor){
     validateFile(file,mode==='work'?['json']:['xlsx','xls']);
     const buffer=await readArrayBuffer(file);
-    const sourceDigest=mode==='pos'&&globalThis.crypto?.subtle?
+    const sourceDigest=['pos','classify'].includes(mode)&&globalThis.crypto?.subtle?
       Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),b=>b.toString(16).padStart(2,'0')).join(''):'';
     const background=await tryWorker(buffer,file.name,mode,vendor);
     const value=background?background.value:project(buffer,file.name,mode,vendor);
-    if(sourceDigest)for(const row of value)row.sourceDigest=sourceDigest;
+    const positionRows=mode==='pos'?value:mode==='classify'&&value.type==='pos'?value.data:[];
+    if(sourceDigest)for(const row of positionRows)row.sourceDigest=sourceDigest;
     return value;
   }
   const pdfEngineReady=()=>typeof window.pdfjsLib?.getDocument==='function' && window.pdfjsLib.GlobalWorkerOptions;

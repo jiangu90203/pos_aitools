@@ -141,12 +141,23 @@ const VendorDocs = (() => {
     }
     return result;
   }
-  function parse(packet, fileName, vendor, kind) {
+  function parse(packet, fileName, vendor, kind, manual=false) {
     const pages=packet.map(page=>page.rows);
     const rows=pages.flat(), text=rows.map(line).map(compact);
     if(!text.some(Boolean))throw Error('這份 PDF 沒有文字層。請使用同一份單據的原始電子 PDF，或使用原有手動發票表單。');
     const needsReview=message=>Object.assign(new Error(message),{code:'VENDOR_DOC_REVIEW'});
     const recognized = issuerOn(text);
+    if(manual&&!recognized.length&&vendor){
+      const sellerIds = new Set();
+      for(const [index,row] of text.entries()){
+        const direct=row.match(/^統編[:：](\d{8})(?!\d)/)?.[1];
+        if(direct)sellerIds.add(direct);
+        if(!row.includes('營業人蓋統一發票專用章'))continue;
+        const stamped=text.slice(index,index+8).map(line=>line.match(/統一編號[:：](\d{8})(?!\d)/)?.[1]).find(Boolean);
+        if(stamped)sellerIds.add(stamped);
+      }
+      if(sellerIds.size===1&&sellerIds.has(issuerIds[vendor]))recognized.push(vendor);
+    }
     if(recognized.length!==1)throw needsReview('無法唯一辨識廠商抬頭。請核對原件，或使用案件詳情的手動補登。');
     if(vendor&&vendor!==recognized[0])throw Error('文件抬頭為'+recognized[0]+'，請改用正確的匯入欄位。');
     vendor=recognized[0];
@@ -156,7 +167,14 @@ const VendorDocs = (() => {
     const sale=kind==='銷貨單';
     const typeTitle=sale ? salesTitles[vendor].find(title=>text.includes(title)) : '電子發票證明聯';
     if(text.includes('電子發票證明聯')&&salesTitles[vendor].some(title=>text.includes(title)))throw needsReview('同頁包含銷貨單及發票。');
-    if(!typeTitle||!text.includes(typeTitle))throw Error('文件類型與「'+vendor+kind+'」不符，或文字版型無法辨識。');
+    const knownSale=salesTitles[vendor].some(title=>text.includes(title));
+    const knownInvoice=text.includes('電子發票證明聯');
+    const selectedShape=manual&&(sale?
+      !knownInvoice&&text.some(line=>line.includes(vendor==='華茂'?'銷貨日期':'出貨日期'))&&
+        text.some(line=>(vendor==='華茂'?salePattern:deliveryPattern).test(line)):
+      !knownSale&&text.some(line=>invoicePattern.test(line))&&text.some(line=>line.startsWith('銷售額合計')));
+    if((!typeTitle||!text.includes(typeTitle))&&!selectedShape)
+      throw Error('文件類型與「'+vendor+kind+'」不符，或文字版型無法辨識。');
     const sourceFields={};
     const sourceRows={};
     const take=(label,re,normalize=value=>value,accept=()=>true,scope=null)=>{
@@ -276,8 +294,8 @@ const VendorDocs = (() => {
       recipient,shipCompany,shipContact,shipPhone,shipAddress,buyer,buyerId,sellerId,net,tax,gross,items,sourceFields,sourceRows,
       warnings:[...new Set(warnings)],identityIssues,invoiceReady};
   }
-  async function readRecords(file,vendor,kind) {
-    const pages=await readPdfRecords(file,(raw,_name,page,items)=>({raw,page,rows:group(items)}));
+  function recordsFromPages(file, pdfPages, vendor, kind, manual=false) {
+    const pages=pdfPages.map(page=>({...page,rows:group(page.items)}));
     const groups=[];
     for(const page of pages){
       const lines=page.rows.map(line).map(compact), text=lines.join(' ');
@@ -293,9 +311,13 @@ const VendorDocs = (() => {
     }
     return groups.map(group=>{
       const pages=group.pages.map(p=>p.page);
-      try{return {doc:parse(group.pages,file.name,vendor,kind),pages};}
+      try{return {doc:parse(group.pages,file.name,vendor,kind,manual),pages};}
       catch(err){return {error:err,pages};}
     });
+  }
+  async function readRecords(file,vendor,kind) {
+    const pages=await readPdfRecords(file,(raw,_name,page,items)=>({raw,page,items}));
+    return recordsFromPages(file,pages,vendor,kind);
   }
   async function read(file,vendor,kind) {
     const records=await readRecords(file,vendor,kind);
@@ -742,5 +764,5 @@ const VendorDocs = (() => {
     return key;
   }
   const original = key => originals.get(key);
-  return {kinds,read,readRecords,textRows:group,association,save,documents,pageLabel,invoiceFields,planBatch,saveDecision,refreshInvoice,huamaoVoucherCoverage,archive,original};
+  return {kinds,read,readRecords,recordsFromPages,textRows:group,association,save,documents,pageLabel,invoiceFields,planBatch,saveDecision,refreshInvoice,huamaoVoucherCoverage,archive,original};
 })();

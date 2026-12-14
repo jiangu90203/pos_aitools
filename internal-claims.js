@@ -81,12 +81,13 @@ const InternalClaims = (() => {
     }
     return {lines, details, subtotals, hasTable:headerIndex >= 0};
   }
-  async function read(file) {
-    const pages = await readPdfRecords(file, (_text, _name, _page, items) => readPage(items));
+  function isInternalTitle(text) {
+    return compact(text).includes('順立智慧股份有限公司請款單');
+  }
+  function fromPages(file, pdfPages, manual=false) {
+    if (!manual && !isInternalTitle(pdfPages[0]?.raw)) throw Error('請選擇內部系統匯出的順立智慧請款單 PDF。');
+    const pages = pdfPages.map(page => readPage(page.items));
     const firstPage = pages[0]?.lines || [];
-    if (!firstPage.some(line => compact(line).includes('順立智慧股份有限公司請款單'))) {
-      throw Error('請選擇內部系統匯出的順立智慧請款單 PDF。');
-    }
     const header = firstPage.filter(line => /申請單編號|付款對象|審核狀態|供應商統一編號/.test(line)).join(' ');
     const pr = header.match(/申請單編號\s*[:：]?\s*(PR\d{11})(?!\d)/i)?.[1].toUpperCase();
     const submitted = dateTime(header.match(/申請日期\s*[:：]?\s*(\d{4}[-/]\d{2}[-/]\d{2}(?:\s+\d{2}:\d{2}:\d{2})?)/)?.[1]);
@@ -247,5 +248,9 @@ const InternalClaims = (() => {
     }
     return {rows, results, matchedRows:[...matched].sort((a,b)=>a-b).map(index=>rows[index]),vendorByRow};
   }
-  return {read, plan, signature:({source, ...claim})=>JSON.stringify(claim)};
+  async function read(file) {
+    const pages = await readPdfRecords(file, (raw,_name,page,items)=>({raw,page,items}));
+    return fromPages(file,pages);
+  }
+  return {read, isInternalTitle, fromPages, plan, signature:({source, ...claim})=>JSON.stringify(claim)};
 })();

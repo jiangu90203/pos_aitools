@@ -7,56 +7,41 @@ const CaseWorkspace = (() => {
   const money = n => n == null ? '—' : Number(n).toLocaleString('zh-TW', {maximumFractionDigits: 2});
   const selected = new Set();
   let state = Cases.create();
-  let internalClaims=[], internalFailures=[], internalPlan;
+  let internalClaims=[], internalPlan;
   function refreshInternalClaims() {
     internalPlan=InternalClaims.plan(state.sap,internalClaims);
     const section=byId('caseInternalClaimResults');
-    section.hidden=!internalClaims.length&&!internalFailures.length;
+    section.hidden=!internalClaims.length;
     if(section.hidden)return;
     const matched=internalPlan.results.filter(result=>result.targets).length;
     const sapRows=internalPlan.matchedRows.length;
     byId('caseInternalClaimSummary').textContent=state.sap?
-      `已對應 ${matched} 筆請款明細（${sapRows} 個 SAP 列）｜待核對 ${internalClaims.length-matched} 筆｜讀取失敗 ${internalFailures.length} 份`:
+      `已對應 ${matched} 筆請款明細（${sapRows} 個 SAP 列）｜待核對 ${internalClaims.length-matched} 筆`:
       '請在「資料來源與範圍設定」匯入並套用 SAP 資料庫，已讀取的請款單會自動比對。';
-    byId('caseInternalClaimRows').innerHTML=[
-      ...internalPlan.results.map(({claim,targets,reason})=>{
+    byId('caseInternalClaimRows').innerHTML=internalPlan.results.map(({claim,targets,reason})=>{
         const label=[claim.pr,claim.vendor,claim.status,claim.no,'NT$ '+money(claim.gross/100)].join(' ｜ ');
         const detail=targets?
           'SAP 第 '+targets.map(entry=>entry.sourceRow).sort((a,b)=>a-b).join('、')+' 列 ｜ '+targets[0].row[2]:
           reason;
         return `<div><strong>${e(label)}</strong><div class="case-meta">${e(detail)}</div></div>`;
-      }),
-      ...internalFailures.map(({name,reason})=>`<div><strong>${e(name)}</strong><div class="case-meta">${e(reason)}</div></div>`)
-    ].join('');
+    }).join('');
     byId('caseDownloadInternalSap').disabled=!sapRows;
   }
-  async function importInternalClaims(files) {
-    if(!files.length)return;
-    if(files.length>50)throw Error('每批最多選擇 50 份請款單 PDF。');
-    internalFailures=[];
-    const known=new Set(internalClaims.map(InternalClaims.signature));
-    for(const [index,file] of files.entries()){
-      operationProgress?.update('讀取內部請款單',index,files.length);
-      await yieldUI();
-      try{
-        for(const claim of await InternalClaims.read(file)){
-          const key=InternalClaims.signature(claim);
-          if(known.has(key))continue;
-          known.add(key);
-          internalClaims.push(claim);
-        }
-      }catch(err){
-        internalFailures.push({name:file.name,reason:err.message||'無法讀取請款單。'});
-      }
+  function addInternalClaims(claims) {
+    const known = new Set(internalClaims.map(InternalClaims.signature));
+    for (const claim of claims) {
+      const key = InternalClaims.signature(claim);
+      if (known.has(key)) continue;
+      known.add(key);
+      internalClaims.push(claim);
     }
     refreshInternalClaims();
-    status('已讀取 '+files.length+' 份請款單 PDF，請查看比對結果。',false,{tone:internalFailures.length?'warning':'success'});
   }
   let operationProgress;
   let current = '', staged = null, filterPage = 0, busy = false, stageToken = 0;
   let posImport = null, vendorPreview = null;
   let batchItems=[], pendingDocuments=[], batchView='', batchPage=0, batchAffected=new Set();
-  let queuedFiles=[];
+  let queuedFiles=[], queuedWorkbooks=[];
   let showOrders=false, detailOpener=null;
   const pageSize = 30, previewSize = 20, orderSize = 12;
   let quoteUrl='', orderFrame=0, orderDirty=true, ordersByVendor=new Map();
@@ -188,44 +173,88 @@ const CaseWorkspace = (() => {
       <button type="button" class="case-btn" data-batch-page="1" ${batchPage===last?'disabled':''}>下一頁</button></div>`:''}`;
   }
   function renderQueue() {
-    byId('caseBatchQueue').hidden=!queuedFiles.length;
-    byId('caseBatchQueueStatus').textContent=queuedFiles.length?
-      `已選 ${queuedFiles.length} 份 PDF，匯入 POS 或匯入舊版案件備份後會自動核對。`:'';
+    const messages=[];
+    if(queuedWorkbooks.length)messages.push('另有 '+queuedWorkbooks.length+' 份 Excel 等待前一份匯入完成。');
+    if(queuedFiles.length)messages.push('已選 '+queuedFiles.length+' 份廠商 PDF，匯入 POS 後會自動核對。');
+    byId('caseBatchQueue').hidden=!messages.length;
+    byId('caseBatchQueueStatus').textContent=messages.join(' ');
+    byId('caseClearQueuedFiles').hidden=!queuedFiles.length;
+    byId('caseClearQueuedWorkbooks').hidden=!queuedWorkbooks.length;
   }
-  async function importBatch(files) {
-    if(files.length)recordActivity('主控台開始匯入 '+files.length+' 份檔案。');
-    const backups=files.filter(file=>/\.json$/i.test(file.name));
-    if(backups.length){
-      if(files.length!==1)throw Error('舊版案件 JSON 備份請單獨匯入。');
-      await loadWork(backups[0]);
-      return;
-    }
-    const workbooks=files.filter(file=>/\.xlsx?$/i.test(file.name));
-    if(workbooks.length>1)throw Error('每批可選一份 POS Excel 與多份 PDF。請重新選擇檔案。');
-    const [workbook]=workbooks;
-    const documents=files.filter(file=>file!==workbook);
-    if(workbook&&(documents.length||queuedFiles.length)){
-      operationProgress?.update('載入 POS 工作簿');
-      const rows=await ImportIO.excel(workbook,'pos');
-      clearPosFile();
-      if(staged){staged=null;renderPreview();}
-      const batch=[...queuedFiles,...documents];
-      queuedFiles=[];
-      renderQueue();
-      await runBatch(batch,undefined,undefined,rows);
-      return;
-    }
-    if(workbook||posImport||!state.cases.length){
-      if(workbook)await importExcel(workbook,'pos');
-      queuedFiles.push(...documents);
-      renderQueue();
-      if(!posImport)status('請加入一份 POS Excel 或匯入舊版案件備份，系統會接續核對已選 PDF。');
-      return;
-    }
-    await runBatch(documents);
+  function setImportMode(mode) {
+    byId('caseImportMode').value=mode;
+    byId('caseBatchFiles').accept=DocumentImport.accept(mode);
   }
-  async function runQueuedFiles() {
-    if(!state.cases.length||!queuedFiles.length&&!pendingDocuments.length)return;
+  function clearImportMessage() {
+    const note=byId('caseImportMessage');
+    note.textContent='';
+    note.hidden=true;
+  }
+  function queueDocument(file,result) {
+    if(result.type==='vendor')queuedFiles.push({file,records:result.data});
+    if(DocumentImport.isWorkbook(result.type))queuedWorkbooks.push({file,...result});
+  }
+  async function importBatch(files, mode='') {
+    if(!files.length)return;
+    clearImportMessage();
+    if(files.some(file=>/\.json$/i.test(file.name))&&(files.length>1||staged||posImport||queuedWorkbooks.length))
+      throw Error('請先完成目前的 Excel 匯入，再單獨匯入舊版案件 JSON 備份。');
+    recordActivity('主控台開始匯入 '+files.length+' 份檔案。');
+    const claims=[];
+    let failureCount=0, firstError='';
+    for(const [index,file] of files.entries()){
+      operationProgress?.update('讀取匯入文件',index,files.length);
+      await yieldUI();
+      try{
+        const result=await DocumentImport.classify(file,mode);
+        if(result.type==='work'){await loadWork(file);return;}
+        if(result.type==='claim')claims.push(...result.data);
+        else queueDocument(file,result);
+      }catch(error){
+        failureCount++;
+        firstError ||=error.message||'無法讀取文件。';
+      }
+    }
+    if(claims.length){
+      addInternalClaims(claims);
+      status('已讀取內部請款單，請查看比對結果。',false,{tone:'success'});
+    }
+    if(failureCount){
+      const note=byId('caseImportMessage');
+      note.textContent=`${failureCount} 份檔案未能匯入。`+
+        (failureCount===1?firstError+' ':'')+'可在「文件匯入」旁指定分類後重新選檔。';
+      note.hidden=false;
+    }
+    // Apply a SAP preview before using the same batch's POS and vendor PDFs.
+    queuedWorkbooks.sort((a,b)=>Number(b.type==='sap')-Number(a.type==='sap'));
+    await continueImportQueue();
+  }
+  function importSelectedFiles(files) {
+    if(!files.length)return;
+    const mode=byId('caseImportMode').value;
+    setImportMode('');
+    action(()=>importBatch(files,mode));
+  }
+  async function continueImportQueue(retryPending=false) {
+    renderQueue();
+    if(staged||posImport)return;
+    const next=queuedWorkbooks.shift();
+    if(next){
+      renderQueue();
+      if(next.type==='pos'&&queuedFiles.length){
+        const batch=queuedFiles;
+        queuedFiles=[];
+        renderQueue();
+        await runBatch(batch,undefined,undefined,next.data);
+        if(queuedWorkbooks.length)await continueImportQueue();
+      }else await importExcel(next.file,next.type,next.data);
+      return;
+    }
+    if(!state.cases.length){
+      if(queuedFiles.length)status('請匯入 POS Excel 或舊版案件備份，系統會接續核對已選的廠商 PDF。');
+      return;
+    }
+    if(!queuedFiles.length&&(!retryPending||!pendingDocuments.length))return;
     const files=queuedFiles;
     queuedFiles=[];
     renderQueue();
@@ -237,11 +266,12 @@ const CaseWorkspace = (() => {
     batchView=''; batchPage=0;
     const steps=files.length+1;
     operationProgress?.update('讀取 PDF 文件',0,steps);
-    for(const [i,file] of files.entries()){
+    for(const [i,input] of files.entries()){
+      const file=input.file||input;
       status(`讀取文件 ${i+1} ／ ${files.length}`,false,{notify:false});
       await yieldUI();
       try{
-        const records=await VendorDocs.readRecords(file,vendor,kind);
+        const records=input.records||await VendorDocs.readRecords(file,vendor,kind);
         for(const record of records){
           batchItems.push({name:file.name,pages:record.pages,doc:record.doc,file,
             type:record.error?'failed':'',reason:record.error?.message||''});
@@ -786,7 +816,7 @@ const CaseWorkspace = (() => {
     clearPosFile();
     render();
     status(posSummary(result),false,{tone:result.archived?'warning':'success'});
-    await runQueuedFiles();
+    await continueImportQueue(true);
   }
   function posSummary(result){
     const base=`即時庫存已匯入。新增 ${result.new} 筆｜更新 ${result.update} 筆｜相同略過 ${result.same} 筆`;
@@ -805,7 +835,7 @@ const CaseWorkspace = (() => {
     indexCases();
     indexBills();
   }
-  async function importExcel(file, type) {
+  async function importExcel(file, type, parsed) {
     if (!file) return;
     recordActivity('主控台讀取「'+file.name+'」。');
     const c = order();
@@ -820,7 +850,7 @@ const CaseWorkspace = (() => {
       if(!Cases.hasVendor(c,vendor))throw Error('此案件沒有此供應商的設備。');
     }
     operationProgress?.update('載入工作簿');
-    const projected=await ImportIO.excel(file,type,vendor);
+    const projected=parsed??await ImportIO.excel(file,type,vendor);
     if(token!==stageToken)return;
     if(type==='pos'){preparePosRange(file.name,projected);return;}
     const data=type==='sap'?projected:null;
@@ -882,6 +912,7 @@ const CaseWorkspace = (() => {
     staged = null;
     render();
     status('已確認匯入「'+name+'」。',false,{tone:'success'});
+    if(queuedFiles.length||queuedWorkbooks.length)await continueImportQueue();
   }
   function restoreWorkspace(work) {
     state = work.data;
@@ -902,7 +933,7 @@ const CaseWorkspace = (() => {
     const work=await ImportIO.excel(file,'work');
     restoreWorkspace(work);
     status('已載入 ' + state.cases.length + ' 個案件。',false,{tone:'success'});
-    await runQueuedFiles();
+    await continueImportQueue(true);
   }
   async function copy(text) {
     if (!text) throw Error('目前沒有可複製的內容。');
@@ -1082,16 +1113,14 @@ const CaseWorkspace = (() => {
   root.addEventListener('change', event => {
     const target = event.target;
     if (busy) return;
-    if(target.id==='caseInternalClaims'){
-      const files=Array.from(target.files||[]);
-      target.value='';
-      action(()=>importInternalClaims(files));
+    if(target.id==='caseImportMode'){
+      setImportMode(target.value);
       return;
     }
     if(target.id==='caseBatchFiles'){
-      const batch=Array.from(target.files||[]);
+      const files=Array.from(target.files||[]);
       target.value='';
-      action(()=>importBatch(batch));
+      importSelectedFiles(files);
       return;
     }
     const files = {casePos: 'pos', caseQuote: 'quote', caseSap: 'sap', caseRequests: 'request'};
@@ -1221,16 +1250,16 @@ const CaseWorkspace = (() => {
       'cancel-doc':()=>{vendorPreview=null;renderVendorPreview();},
       'apply-pos-range':applyPosRange,
       'clear-queued-files':()=>{queuedFiles=[];renderQueue();},
+      'clear-queued-workbooks':()=>{queuedWorkbooks=[];renderQueue();},
       'download-vendor-batch':downloadVendorBatch,
       'download-internal-claims':()=>write(Cases.internalClaimWorkbook(internalPlan),'SAP_Key-in準備表_內部請款'),
       'clear-internal-claims':()=>{
         internalClaims=[];
-        internalFailures=[];
         refreshInternalClaims();
         status('已清除本次內部請款單。');
       },
-      'clear-pos-file':()=>{clearPosFile();staged=null;renderPreview();status('已取消選檔。');},
-      commit, cancel: () => { staged = null; renderPreview(); },
+      'clear-pos-file':async()=>{clearPosFile();staged=null;renderPreview();status('已取消選檔。');if(queuedWorkbooks.length)await continueImportQueue();},
+      commit, cancel:async()=>{staged=null;renderPreview();if(queuedWorkbooks.length)await continueImportQueue();},
       prev: () => { filterPage--; renderList(); }, next: () => { filterPage++; renderList(); },
       close:closeDetail,
       'preview-prev':()=>{if(staged&&staged.page>0){staged.page--;renderPreview();}},
@@ -1321,7 +1350,7 @@ const CaseWorkspace = (() => {
   drop.addEventListener('drop',event=>{
     event.preventDefault();
     drop.classList.remove('is-dragging');
-    if(!busy)action(()=>importBatch(Array.from(event.dataTransfer.files)));
+    if(!busy)importSelectedFiles(Array.from(event.dataTransfer.files));
   });
   const sourceMenu=byId('caseSourceMenu');
   document.addEventListener?.('click',event=>{
@@ -1334,6 +1363,9 @@ const CaseWorkspace = (() => {
       sourceMenu.querySelector('summary').focus();
     }
   });
+  byId('caseImportMode').innerHTML=option('','自動辨識','')+
+    Object.entries(DocumentImport.options).map(([key,label])=>option(key,label,'')).join('');
+  setImportMode('');
   refreshOrderSettings();
   root.setAttribute?.('data-ready','');
   return {checkOrderSettings,refreshOrderSettings};
